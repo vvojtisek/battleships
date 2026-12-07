@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 
 const scrypt = promisify(scryptCallback);
 const SESSION_LIFETIME_MS = 30 * 24 * 60 * 60 * 1_000;
+const DUMMY_PASSWORD_HASH = '00000000000000000000000000000000:' + '0'.repeat(128);
 
 export type Difficulty = 'easy' | 'medium' | 'hard';
 export type MatchWinner = 'player' | 'ai';
@@ -189,8 +190,8 @@ export class ProfileStore {
     password: string,
   ): Promise<{ profile: PublicProfile; token: string }> {
     const profile = this.data.profiles.find((candidate) => candidate.key === usernameKey(username));
-    if (!profile || !(await passwordMatches(password, profile.passwordHash)))
-      throw new ProfileStoreError('INVALID_CREDENTIALS');
+    const verified = await passwordMatches(password, profile?.passwordHash ?? DUMMY_PASSWORD_HASH);
+    if (!profile || !verified) throw new ProfileStoreError('INVALID_CREDENTIALS');
     const token = this.newToken();
     this.data = {
       ...this.data,

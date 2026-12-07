@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ProfileStore, ProfileStoreError } from '../src/profile/ProfileStore.js';
+import { ProfileStore } from '../src/profile/ProfileStore.js';
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -47,7 +47,7 @@ describe('ProfileStore', () => {
       wins: 0,
       losses: 0,
     });
-    await expect(profileStore.register('vlad', '1234')).rejects.toMatchObject<ProfileStoreError>({
+    await expect(profileStore.register('vlad', '1234')).rejects.toMatchObject({
       code: 'USERNAME_TAKEN',
     });
     const loggedIn = await profileStore.login('VLAD', '1234');
