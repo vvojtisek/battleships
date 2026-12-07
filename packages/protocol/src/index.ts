@@ -68,7 +68,7 @@ const EmoteSendSchema = z
   .object({ type: z.literal('emote.send'), payload: z.object({ id: EmoteSchema }).strict() })
   .strict();
 const PingSchema = z
-  .object({ type: z.literal('conn.ping'), payload: z.object({ t: z.number().finite() }).strict() })
+  .object({ type: z.literal('conn.ping'), payload: z.object({ t: z.number() }).strict() })
   .strict();
 
 export const ClientCommandSchema = z.discriminatedUnion('type', [

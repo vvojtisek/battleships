@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { resolve } from 'node:path';
 import websocket from '@fastify/websocket';
 import { playerId, type Cell, type Command, type PlayerId } from '@bs/engine';
@@ -73,6 +73,38 @@ function commandFrom(envelope: ClientEnvelope, actor: PlayerId): Command | null 
   }
 }
 
+function constantTimeEquals(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
+class FixedWindowRateLimiter {
+  private readonly buckets = new Map<string, { count: number; resetAt: number }>();
+
+  public constructor(
+    private readonly limit: number,
+    private readonly windowMs: number,
+  ) {}
+
+  public allow(key: string, now = Date.now()): boolean {
+    const existing = this.buckets.get(key);
+    if (!existing || existing.resetAt <= now) {
+      if (this.buckets.size > 1_000) {
+        for (const [k, entry] of this.buckets) {
+          if (entry.resetAt <= now) this.buckets.delete(k);
+        }
+      }
+      this.buckets.set(key, { count: 1, resetAt: now + this.windowMs });
+      return true;
+    }
+    if (existing.count >= this.limit) return false;
+    existing.count += 1;
+    return true;
+  }
+}
+
 function displayName(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 24
     ? value.trim()
@@ -108,7 +140,11 @@ export async function buildServer(
     );
   });
   const allowedOrigins = new Set(options.allowedOrigins ?? ['http://localhost:5173']);
+  const authLimiter = new FixedWindowRateLimiter(30, 60_000);
+  const adminLimiter = new FixedWindowRateLimiter(10, 60_000);
   app.addHook('onRequest', async (request, reply) => {
+    reply.header('x-content-type-options', 'nosniff');
+    reply.header('x-frame-options', 'DENY');
     const origin = request.headers.origin;
     if (origin) {
       if (!allowedOrigins.has(origin)) {
@@ -116,7 +152,7 @@ export async function buildServer(
         return;
       }
       reply.header('access-control-allow-origin', origin);
-      reply.header('access-control-allow-methods', 'POST, DELETE, OPTIONS');
+      reply.header('access-control-allow-methods', 'GET, POST, DELETE, OPTIONS');
       reply.header(
         'access-control-allow-headers',
         'content-type, authorization, x-room-resume-token, x-party-admin-pin',
@@ -137,6 +173,10 @@ export async function buildServer(
     return { profile };
   });
   app.post('/api/auth/register', async (request, reply) => {
+    if (!authLimiter.allow(`register:${request.ip}`))
+      return reply
+        .code(429)
+        .send({ code: 'E_RATE_LIMIT', detail: 'Too many requests. Try again shortly.' });
     const body = request.body as { username?: unknown; password?: unknown } | undefined;
     if (typeof body?.username !== 'string' || typeof body.password !== 'string')
       return reply
@@ -156,6 +196,10 @@ export async function buildServer(
     }
   });
   app.post('/api/auth/login', async (request, reply) => {
+    if (!authLimiter.allow(`login:${request.ip}`))
+      return reply
+        .code(429)
+        .send({ code: 'E_RATE_LIMIT', detail: 'Too many login attempts. Try again shortly.' });
     const body = request.body as { username?: unknown; password?: unknown } | undefined;
     if (typeof body?.username !== 'string' || typeof body.password !== 'string')
       return reply
@@ -216,7 +260,12 @@ export async function buildServer(
   });
   app.post('/api/party/reset', async (request, reply) => {
     if (!options.partyAdminPin) return reply.code(404).send();
-    if (request.headers['x-party-admin-pin'] !== options.partyAdminPin)
+    if (!adminLimiter.allow(`party:${request.ip}`))
+      return reply
+        .code(429)
+        .send({ code: 'E_RATE_LIMIT', detail: 'Too many attempts. Try again shortly.' });
+    const providedPin = request.headers['x-party-admin-pin'];
+    if (typeof providedPin !== 'string' || !constantTimeEquals(providedPin, options.partyAdminPin))
       return reply
         .code(403)
         .send({ code: 'E_FORBIDDEN', detail: 'The host party PIN is incorrect.' });
